@@ -1,0 +1,261 @@
+# ==========================================================
+# 🌐 COMPANY BRAIN STACK – Production Edition (v3.8b-2026.01.02)
+# ==========================================================
+
+x-version: &version v3.8b-2026.01.02
+
+services:
+
+  # ----------------------------------------------------------
+  # 🌍 TRAEFIK – Reverse Proxy + TLS via Loopia DNS
+  # ----------------------------------------------------------
+  brain_traefik:
+    image: traefik:v3.1
+    container_name: brain_traefik
+    restart: always
+    command:
+      - "--api.dashboard=true"
+      - "--api.insecure=false"
+      - "--log.level=INFO"
+      - "--providers.docker=true"
+      - "--providers.docker.watch=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--providers.docker.network=brainnet"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.websecure.address=:443"
+      - "--certificatesresolvers.letsresolver.acme.email=admin@bengtssonsel.se"
+      - "--certificatesresolvers.letsresolver.acme.storage=/letsencrypt/acme.json"
+      - "--certificatesresolvers.letsresolver.acme.dnschallenge=true"
+      - "--certificatesresolvers.letsresolver.acme.dnschallenge.provider=loopia"
+      - "--certificatesresolvers.letsresolver.acme.dnschallenge.delayBeforeCheck=10"
+      - "--certificatesresolvers.letsresolver.acme.caserver=https://acme-v02.api.letsencrypt.org/directory"
+      # 🔒 Global HTTPS redirect
+      - "--entrypoints.web.http.redirections.entrypoint.to=websecure"
+      - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - LOOPIA_API_USER=bengtssonsbrain@loopiaapi
+      - LOOPIA_API_PASSWORD=syqhej-0noCzo-wegmyt
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./letsencrypt:/letsencrypt
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.dashboard.rule=Host(`dashboard.brain.bengtssonsel.se`)"
+      - "traefik.http.routers.dashboard.entrypoints=websecure"
+      - "traefik.http.routers.dashboard.service=api@internal"
+      - "traefik.http.routers.dashboard.tls.certresolver=letsresolver"
+      - "traefik.http.routers.dashboard.middlewares=dashboard_auth"
+      - "traefik.http.middlewares.dashboard_auth.basicauth.users=admin:$$apr1$$pyeyft2r$$4hnceHgENSIi61NwlQZLm."
+    networks:
+      - brainnet
+
+  # ----------------------------------------------------------
+  # 🔐 SECURE CHANNEL – Backend för GPT-kommandon & audit
+  # ----------------------------------------------------------
+  secure_channel:
+    build:
+      context: .
+      dockerfile: Dockerfile-secure
+    image: docker-secure_channel:v3.8b-2026.01.02
+    container_name: secure_channel
+    restart: always
+    command: >
+      uvicorn gpt_secure_channel:app --host 0.0.0.0 --port 9111
+    environment:
+      - GPT_DIRECTIVE_KEY=gpt-core-channel-2025
+      - GPT_HMAC_SECRET=gpt-shared-secret-2025
+      - POLICY_FILE=/etc/company_brain/gpt_policy.json
+      - AGENT_ENDPOINT=http://brain_agent:9122
+      - LOG_LEVEL=INFO
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - /etc/company_brain/gpt_policy.json:/etc/company_brain/gpt_policy.json:ro
+      - /opt/company_brain/logs:/opt/company_brain/logs
+      - /etc/company_brain/tokens.env:/etc/company_brain/tokens.env:ro
+    networks:
+      - brainnet
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.secure.rule=Host(`secure-beta.brain.bengtssonsel.se`)"
+      - "traefik.http.routers.secure.entrypoints=websecure"
+      - "traefik.http.routers.secure.tls.certresolver=letsresolver"
+      - "traefik.http.services.secure.loadbalancer.server.port=9111"
+      - "traefik.docker.network=brainnet"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9111/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  # ----------------------------------------------------------
+  # 🧠 BRAIN AGENT – Lokalt AI och systemmonitor
+  # ----------------------------------------------------------
+  brain_agent:
+    build:
+      context: /opt/company_brain/agent
+      dockerfile: Dockerfile-agent
+    image: docker-brain_agent:v3.8b-2026.01.02
+    container_name: brain_agent
+    restart: always
+    environment:
+      ROOT_API_URL: "http://brain_root:9099"
+      SECURE_CHANNEL_URL: "http://secure_channel:9111"
+      SECURE_CHANNEL_KEY: "gpt-core-channel-2025"
+      SECURE_CHANNEL_SECRET: "gpt-shared-secret-2025"
+      AGENT_ENV: "production"
+      NODE_NAME: "spidersweb"
+      LOG_LEVEL: "INFO"
+      PYTHONUNBUFFERED: "1"
+    networks:
+      - brainnet
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.agent.rule=Host(`agent-beta.brain.bengtssonsel.se`)"
+      - "traefik.http.routers.agent.entrypoints=websecure"
+      - "traefik.http.routers.agent.tls.certresolver=letsresolver"
+      - "traefik.http.services.agent.loadbalancer.server.port=9122"
+      - "traefik.docker.network=brainnet"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9122/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ----------------------------------------------------------
+  # 🤖 COMPANY GPT CORE – Central AI-kärna
+  # ----------------------------------------------------------
+  company_gpt:
+    build:
+      context: /opt/company_brain/gpt_core
+      dockerfile: Dockerfile-gpt
+    image: docker-company_gpt:v3.8b-2026.01.02
+    container_name: company_gpt
+    restart: always
+    environment:
+      SECURE_CHANNEL_URL: "http://secure_channel:9111"
+      GPT_HMAC_SECRET: "gpt-shared-secret-2025"
+      GPT_DIRECTIVE_KEY: "gpt-core-channel-2025"
+      NODE_ID: "spidersweb"
+      LOG_LEVEL: "INFO"
+    networks:
+      - brainnet
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.gpt.rule=Host(`gpt-core.brain.bengtssonsel.se`)"
+      - "traefik.http.routers.gpt.entrypoints=websecure"
+      - "traefik.http.routers.gpt.tls.certresolver=letsresolver"
+      - "traefik.http.services.gpt.loadbalancer.server.port=9133"
+      - "traefik.docker.network=brainnet"
+
+  # ----------------------------------------------------------
+  # 🤖 GPT WEBHOOK – Gateway mellan GPT och Secure Channel
+  # ----------------------------------------------------------
+  gpt_webhook:
+    build:
+      context: /opt/company_brain/gpt_channel
+      dockerfile: Dockerfile
+    image: docker-gpt_webhook:v3.8b-2026.01.02
+    container_name: gpt_webhook
+    restart: always
+    environment:
+      - SECURE_CHANNEL=http://secure_channel:9111/gpt/secure
+      - GPT_WEBHOOK_KEY=gpt-core-channel-2025
+      - GPT_HMAC_SECRET=gpt-shared-secret-2025
+    networks:
+      - brainnet
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.gpt_webhook.rule=Host(`beta.brain.bengtssonsel.se`)"
+      - "traefik.http.routers.gpt_webhook.entrypoints=websecure"
+      - "traefik.http.routers.gpt_webhook.tls.certresolver=letsresolver"
+      - "traefik.http.services.gpt_webhook.loadbalancer.server.port=9121"
+      - "traefik.docker.network=brainnet"
+
+  # ----------------------------------------------------------
+  # 📦 PRIVATE DOCKER REGISTRY – registry.bengtssonsel.se
+  # ----------------------------------------------------------
+  brain_registry:
+    image: registry:2
+    container_name: brain_registry
+    restart: always
+
+    environment:
+      REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY: /var/lib/registry
+      REGISTRY_HTTP_HEADERS_Access-Control-Allow-Origin: '[ "https://registry.bengtssonsel.se" ]'
+      REGISTRY_HTTP_HEADERS_Access-Control-Allow-Methods: '[ "GET", "OPTIONS", "PUT", "DELETE" ]'
+      REGISTRY_HTTP_HEADERS_Access-Control-Allow-Credentials: '[ "true" ]'
+
+    volumes:
+      - /opt/company_brain/registry/data:/var/lib/registry
+
+    networks:
+      - brainnet
+
+    expose:
+      - "5000"
+
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.registry.rule=Host(`registry.bengtssonsel.se`)"
+      - "traefik.http.routers.registry.entrypoints=websecure"
+      - "traefik.http.routers.registry.tls.certresolver=letsresolver"
+      - "traefik.http.services.registry.loadbalancer.server.port=5000"
+      - "traefik.http.routers.registry.middlewares=registry_auth"
+      - "traefik.http.middlewares.registry_auth.basicauth.users=Tweeeker:$$apr1$$ePuxNfw5$$3Wkbm9Jff7k1s6sQ6JcSg."
+      - "traefik.docker.network=brainnet"
+
+  # ----------------------------------------------------------
+  # 🏛️ ROOT API – Central styrnod
+  # ----------------------------------------------------------
+  brain_root:
+    build:
+      context: /opt/company_brain/root_api
+      dockerfile: Dockerfile-root
+    image: docker-brain_root:v3.8b-2026.01.02
+    container_name: brain_root
+    command: ["python3", "root_api.py"]
+    restart: always
+    environment:
+      - ROOT_API_KEY=bengtssonsEL-ROOTKEY-2025
+      - GPT_CORE_KEY=gpt-core-channel-2025
+      - GPT_HMAC_SECRET=gpt-shared-secret-2025
+      - GPT_POLICY_PATH=/etc/company_brain/gpt_policy.json
+      - ROOT_POLICY_PATH=/etc/company_brain/root_policy.json
+      - GPT_RELAY_MODE=enabled
+      - SECURE_CHANNEL=http://secure_channel:9111
+      - AGENT_ENDPOINT=http://brain_agent:9122
+      - LOG_LEVEL=INFO
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - /opt/company_brain/logs:/opt/company_brain/logs
+      - /opt/company_brain/state:/opt/company_brain/state
+      - /etc/company_brain:/etc/company_brain:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - brainnet
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.root.rule=Host(`root-api.brain.bengtssonsel.se`)"
+      - "traefik.http.routers.root.entrypoints=websecure"
+      - "traefik.http.routers.root.tls.certresolver=letsresolver"
+      - "traefik.http.services.root.loadbalancer.server.port=9099"
+      - "traefik.docker.network=brainnet"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9099/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+
+# ==========================================================
+# 🔗 Nätverk
+# ==========================================================
+networks:
+  brainnet:
+    name: brainnet
+    driver: bridge
